@@ -2,7 +2,13 @@
 
 import { Sparkles } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { normalizeWorkflowResponse, type WorkflowQuestion } from "@/lib/founder-workflow";
+import {
+  getSpreadsheetDownloadUrl,
+  type LeadSessionResultResponse,
+  type RankedLead,
+  startLeadSession,
+  submitLeadSessionAnswers,
+} from "@/lib/warmLeadsApi";
 import { FounderChatScreen } from "./chat-screen";
 import { FounderComposer } from "./composer";
 import { FounderLoadingPreview } from "./loading-preview";
@@ -10,48 +16,11 @@ import { FounderSidebar } from "./sidebar";
 import { FounderSpreadsheetPanel } from "./spreadsheet-panel";
 import type { FounderMessage, SheetData } from "./types";
 
-const BACKEND_BASE_URL =
-  process.env.NEXT_PUBLIC_BACKEND_BASE_URL ?? "http://127.0.0.1:8000";
-const QUALIFY_START_ENDPOINT =
-  process.env.NEXT_PUBLIC_QUALIFY_START_ENDPOINT ?? "/workflow/start";
-const QUALIFY_ANSWER_ENDPOINT =
-  process.env.NEXT_PUBLIC_QUALIFY_ANSWER_ENDPOINT ?? "/workflow/answer";
-const FIND_LEADS_ENDPOINT =
-  process.env.NEXT_PUBLIC_FIND_LEADS_ENDPOINT ?? "/api/find-leads";
-
 const EMPTY_COLUMN_COUNT = 6;
 const EMPTY_ROW_COUNT = 18;
 
 type FlowStage = "intake" | "qualifying" | "researching" | "results";
 type IntakeStep = "product" | "ideal-customer" | "done";
-
-type RankedLead = {
-  company_name: string;
-  website: string | null;
-  industry: string | null;
-  company_size: string | null;
-  location: string | null;
-  contact_person: string | null;
-  contact_title: string | null;
-  email: string | null;
-  linkedin_url: string | null;
-  score: number;
-  match_reasons: string[];
-  rank: number;
-};
-
-type FindLeadsResponse = {
-  structured_icp: Record<string, unknown>;
-  search_urls: string[];
-  leads: RankedLead[];
-};
-
-type PipelineEvent = {
-  type: "status" | "result" | "error";
-  step?: string;
-  message?: string;
-  data?: unknown;
-};
 
 let idCounter = 0;
 
@@ -81,50 +50,21 @@ function leadsToSheetData(leads: RankedLead[]): SheetData {
   return { headers, rows: dataRows };
 }
 
-function composeRawIcp(
-  idealCustomer: string,
-  businessDescription: string,
-  answeredQuestions: Array<{ prompt: string; answer: string }>
-) {
-  const qaBlock =
-    answeredQuestions.length > 0
-      ? answeredQuestions
-          .map((item) => `Q: ${item.prompt}\nA: ${item.answer}`)
-          .join("\n\n")
-      : "";
-
-  return [
-    `Ideal customer: ${idealCustomer}`,
-    `Business description: ${businessDescription}`,
-    qaBlock ? `Qualification answers:\n${qaBlock}` : "",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-}
-
 export function FounderWorkbench() {
   const [stage, setStage] = useState<FlowStage>("intake");
   const [intakeStep, setIntakeStep] = useState<IntakeStep>("product");
-  const [messages, setMessages] = useState<FounderMessage[]>([
-    {
-      id: createId("assistant"),
-      role: "assistant",
-      kind: "text",
-      text: "Describe your product.",
-    },
-  ]);
+  const [messages, setMessages] = useState<FounderMessage[]>([]);
   const [idealCustomer, setIdealCustomer] = useState("");
   const [businessDescription, setBusinessDescription] = useState("");
   const [draftInput, setDraftInput] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [pendingQuestion, setPendingQuestion] = useState<WorkflowQuestion | null>(
-    null
-  );
-  const [answeredQuestions, setAnsweredQuestions] = useState<
-    Array<{ questionId: string; prompt: string; answer: string }>
-  >([]);
+  const [followUpQuestions, setFollowUpQuestions] = useState<string[]>([]);
+  const [followUpAnswers, setFollowUpAnswers] = useState<string[]>([]);
   const [leads, setLeads] = useState<RankedLead[]>([]);
   const [pipelineStatusMessage, setPipelineStatusMessage] = useState<string>("");
+  const [spreadsheetDownloadUrl, setSpreadsheetDownloadUrl] = useState<string | null>(
+    null
+  );
   const [sheetName] = useState("mapped_accounts");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -132,6 +72,9 @@ export function FounderWorkbench() {
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
   const sheetData = useMemo(() => leadsToSheetData(leads), [leads]);
+  const nextFollowUpIndex = followUpAnswers.length;
+  const hasPendingFollowUp = nextFollowUpIndex < followUpQuestions.length;
+
   const gridHeaders = useMemo(() => {
     if (sheetData.headers.length > 0) {
       return sheetData.headers;
@@ -199,7 +142,7 @@ export function FounderWorkbench() {
     if (container) {
       container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
     }
-  }, [messages, pendingQuestion, isSubmitting]);
+  }, [messages, isSubmitting]);
 
   function appendAssistantText(text: string) {
     if (!text.trim()) {
@@ -231,197 +174,82 @@ export function FounderWorkbench() {
     ]);
   }
 
-  async function postJson(
-    endpoint: string,
-    payload: Record<string, unknown>,
-    signal?: AbortSignal
-  ) {
-    const response = await fetch(`${BACKEND_BASE_URL}${endpoint}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      signal,
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      throw new Error(
-        (data as { detail?: string; error?: string }).detail ||
-          (data as { error?: string }).error ||
-          "Backend request failed."
-      );
-    }
-    return data as Record<string, unknown>;
-  }
-
-  async function runFindLeads(rawIcp: string) {
+  async function runStartSession(ideal: string, business: string) {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const response = await fetch(`${BACKEND_BASE_URL}${FIND_LEADS_ENDPOINT}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const response = await startLeadSession(
+      {
+        early_customer: ideal,
+        product_description: business,
       },
-      body: JSON.stringify({
-        raw_icp: rawIcp,
-        stream: true,
-      }),
-      signal: controller.signal,
-    });
+      controller.signal
+    );
 
-    if (!response.ok) {
-      const err = await response.json().catch(() => ({}));
-      throw new Error(
-        (err as { detail?: string }).detail ?? "Failed to fetch leads."
-      );
-    }
-
-    const contentType = response.headers.get("content-type") ?? "";
-    if (!contentType.includes("application/x-ndjson")) {
-      return (await response.json()) as FindLeadsResponse;
-    }
-
-    if (!response.body) {
-      throw new Error("Streaming response body was empty.");
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let finalResult: FindLeadsResponse | null = null;
-    let parseMetaSeen = false;
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) {
-        break;
-      }
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) {
-          continue;
-        }
-
-        let event: PipelineEvent;
-        try {
-          event = JSON.parse(trimmed) as PipelineEvent;
-        } catch {
-          continue;
-        }
-
-        if (event.type === "error") {
-          throw new Error(event.message ?? "Lead pipeline failed.");
-        }
-
-        if (event.type === "status" && event.message) {
-          setPipelineStatusMessage(event.message);
-          appendAssistantText(event.message);
-        }
-
-        if (
-          event.type === "status" &&
-          event.step === "parse_icp" &&
-          event.data &&
-          typeof event.data === "object" &&
-          !parseMetaSeen
-        ) {
-          parseMetaSeen = true;
-          const payload = event.data as {
-            structured_icp?: Record<string, unknown>;
-            search_urls?: string[];
-          };
-          if (payload.structured_icp) {
-            appendAssistantJson("Structured ICP", payload.structured_icp);
-          }
-          if (Array.isArray(payload.search_urls)) {
-            appendAssistantJson("Search URLs", payload.search_urls);
-          }
-        }
-
-        if (event.type === "result" && event.data && typeof event.data === "object") {
-          finalResult = event.data as FindLeadsResponse;
-        }
-      }
-    }
-
-    if (!finalResult) {
-      throw new Error("No final result event received from stream.");
-    }
-    return finalResult;
+    return response;
   }
 
-  async function answerQuestion(optionId: string, value: string) {
-    if (!pendingQuestion) {
-      return;
-    }
+  async function runSubmitAnswers(
+    activeSessionId: string,
+    answers: string[]
+  ): Promise<LeadSessionResultResponse> {
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
-    const activeQuestion = pendingQuestion;
-    setError(null);
-    setIsSubmitting(true);
-    setPendingQuestion(null);
-    appendUserText(value);
-    setAnsweredQuestions((current) => [
-      ...current,
+    return submitLeadSessionAnswers(
+      activeSessionId,
       {
-        questionId: activeQuestion.id,
-        prompt: activeQuestion.prompt,
-        answer: value,
+        answers,
       },
-    ]);
+      controller.signal
+    );
+  }
+
+  async function beginSession(ideal: string, business: string) {
+    setIsSubmitting(true);
+    setError(null);
 
     try {
-      const data = await postJson(QUALIFY_ANSWER_ENDPOINT, {
-        session_id: sessionId,
-        question_id: activeQuestion.id,
-        selected_option_id: optionId,
-        answer: value,
-      });
-      const normalized = normalizeWorkflowResponse(data);
-      if (normalized.message) {
-        appendAssistantText(normalized.message);
+      const started = await runStartSession(ideal, business);
+      setSessionId(started.session_id);
+      setFollowUpQuestions(started.follow_up_questions ?? []);
+      setFollowUpAnswers([]);
+
+      if ((started.follow_up_questions ?? []).length === 0) {
+        await beginResearch(started.session_id, []);
+        return;
       }
-      if (normalized.question) {
-        setPendingQuestion(normalized.question);
-      } else {
-        await beginResearch(data);
-      }
+
+      appendAssistantText(started.follow_up_questions[0] ?? "");
     } catch (submissionError) {
       setError(
         submissionError instanceof Error
           ? submissionError.message
-          : "Failed to submit answer."
+          : "Failed to start lead session."
       );
     } finally {
       setIsSubmitting(false);
+      abortControllerRef.current = null;
     }
   }
 
-  async function beginResearch(qualificationPayload?: Record<string, unknown>) {
+  async function beginResearch(activeSessionId: string, answers: string[]) {
+    setIsSubmitting(true);
+    setError(null);
     setStage("researching");
     setLeads([]);
     setPipelineStatusMessage("Building your lead sheet");
 
-    const payloadRawIcp =
-      (qualificationPayload?.raw_icp as string | undefined) ??
-      (qualificationPayload?.compiled_icp as string | undefined) ??
-      (qualificationPayload?.final_icp as string | undefined);
-
-    const rawIcp =
-      payloadRawIcp && payloadRawIcp.trim().length > 0
-        ? payloadRawIcp
-        : composeRawIcp(idealCustomer, businessDescription, answeredQuestions);
-
     try {
-      const result = await runFindLeads(rawIcp);
+      const result = await runSubmitAnswers(activeSessionId, answers);
       setLeads(result.leads ?? []);
+      setSpreadsheetDownloadUrl(
+        getSpreadsheetDownloadUrl(result.spreadsheet_url || result.session_id)
+      );
+
+      appendAssistantJson("Structured ICP", result.structured_icp ?? {});
+      appendAssistantJson("Search URLs", result.search_urls ?? []);
+      appendAssistantText(`Search intent: ${result.search_intent}`);
       appendAssistantText(
         `Lead sheet ready. Found ${(result.leads ?? []).length} ranked leads.`
       );
@@ -441,6 +269,7 @@ export function FounderWorkbench() {
       }
       setStage("qualifying");
     } finally {
+      setIsSubmitting(false);
       abortControllerRef.current = null;
     }
   }
@@ -456,69 +285,40 @@ export function FounderWorkbench() {
     if (isSubmitting || !draftInput.trim()) {
       return;
     }
+
     const submitted = draftInput.trim();
     setDraftInput("");
+    setError(null);
 
-    if (stage === "qualifying" && intakeStep === "ideal-customer" && !pendingQuestion) {
-      setError(null);
+    if (stage === "qualifying" && intakeStep === "ideal-customer") {
       appendUserText(submitted);
       setIdealCustomer(submitted);
       setIntakeStep("done");
-      void startQualificationFlowWithValues(submitted, businessDescription);
+      void beginSession(submitted, businessDescription);
       return;
     }
 
-    if (pendingQuestion) {
-      if (pendingQuestion.allowCustomResponse) {
-        void answerQuestion("custom", submitted);
+    if (stage === "qualifying" && hasPendingFollowUp) {
+      appendUserText(submitted);
+      const nextAnswers = [...followUpAnswers, submitted];
+      setFollowUpAnswers(nextAnswers);
+
+      const nextQuestion = followUpQuestions[nextAnswers.length];
+      if (nextQuestion) {
+        appendAssistantText(nextQuestion);
         return;
       }
-      setError("Choose one of the provided options to continue.");
+
+      if (!sessionId) {
+        setError("Missing session id from backend.");
+        return;
+      }
+
+      void beginResearch(sessionId, nextAnswers);
       return;
     }
-    if (stage === "qualifying") {
-      setError("Waiting for the next backend question.");
-      return;
-    }
+
     appendUserText(submitted);
-  }
-
-  async function startQualificationFlowWithValues(
-    ideal: string,
-    business: string
-  ) {
-    setError(null);
-    setIsSubmitting(true);
-    setStage("qualifying");
-
-    try {
-      const data = await postJson(QUALIFY_START_ENDPOINT, {
-        ideal_customer: ideal.trim(),
-        business_description: business.trim(),
-      });
-      const normalized = normalizeWorkflowResponse(data);
-      if (normalized.sessionId) {
-        setSessionId(normalized.sessionId);
-      }
-      if (normalized.message) {
-        appendAssistantText(normalized.message);
-      }
-      if (normalized.question) {
-        setPendingQuestion(normalized.question);
-      } else {
-        await beginResearch(data);
-      }
-    } catch (submissionError) {
-      setError(
-        submissionError instanceof Error
-          ? submissionError.message
-          : "Failed to start qualification."
-      );
-      setStage("intake");
-      setIntakeStep("ideal-customer");
-    } finally {
-      setIsSubmitting(false);
-    }
   }
 
   function startProductIntake() {
@@ -634,16 +434,8 @@ export function FounderWorkbench() {
           messagesContainerRef={messagesContainerRef}
           onCancel={cancelInFlightRequest}
           onDraftChange={setDraftInput}
-          onQuestionSelect={(optionId, value) => void answerQuestion(optionId, value)}
           onSubmit={handleChatSubmit}
-          pendingQuestion={pendingQuestion}
-          composerPlaceholder={
-            stage === "intake"
-              ? "Type your answer..."
-              : pendingQuestion?.allowCustomResponse
-                ? "Choose an option or type a custom answer..."
-                : "Type here..."
-          }
+          composerPlaceholder="Type your answer..."
         />
 
         {shouldShowSplitPanel
@@ -662,6 +454,17 @@ export function FounderWorkbench() {
             )
           : null}
       </section>
+
+      {stage === "results" && spreadsheetDownloadUrl ? (
+        <a
+          className="fixed bottom-5 right-5 border border-[#bcd8d4] bg-[#e0f2ef] px-3 py-2 text-[12px] font-medium text-[#11776f] transition-colors hover:bg-[#d4ebe7]"
+          href={spreadsheetDownloadUrl}
+          rel="noreferrer"
+          target="_blank"
+        >
+          Download CSV
+        </a>
+      ) : null}
     </main>
   );
 }
