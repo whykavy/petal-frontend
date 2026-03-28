@@ -128,6 +128,9 @@ importers:
       papaparse:
         specifier: ^5.5.2
         version: 5.5.2
+      phosphor-react:
+        specifier: ^1.4.1
+        version: 1.4.1(react@19.0.1)
       postgres:
         specifier: ^3.4.4
         version: 3.4.5
@@ -3476,6 +3479,12 @@ packages:
   pg-types@4.0.2:
     resolution: {integrity: sha512-cRL3JpS3lKMGsKaWndugWQoLOCoP+Cic8oseVcbr0qhPzYD5DWXK+RZ9LY9wxRf7RQia4SCwQlXk0q6FCPrVng==}
     engines: {node: '>=10'}
+
+  phosphor-react@1.4.1:
+    resolution: {integrity: sha512-gO5j7U0xZrdglTAYDYPACU4xDOFBTJmptrrB/GeR+tHhCZF3nUMyGmV/0hnloKjuTrOmpSFlbfOY78H39rgjUQ==}
+    engines: {node: '>=10'}
+    peerDependencies:
+      react: '>=16'
 
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
@@ -7306,6 +7315,10 @@ snapshots:
       postgres-interval: 3.0.0
       postgres-range: 1.1.4
     optional: true
+
+  phosphor-react@1.4.1(react@19.0.1):
+    dependencies:
+      react: 19.0.1
 
   picocolors@1.1.1: {}
 
