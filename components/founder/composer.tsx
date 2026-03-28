@@ -3,7 +3,8 @@
 import { ArrowUp, CircleNotch } from "phosphor-react";
 import type { FormEvent } from "react";
 
-const composerClass = "w-full border border-[#d9e1e8] bg-white p-2";
+const composerClass =
+  "w-full border border-[#d9e1e8] bg-white p-2 transition-all duration-200 ease-out focus-within:border-[#b8ccd8] focus-within:bg-[#fcfeff]";
 
 type FounderComposerProps = {
   draftInput: string;
@@ -49,7 +50,7 @@ export function FounderComposer({
           )}
         </div>
         <button
-          className="flex size-7 items-center justify-center rounded-full border border-[#bcd8d4] bg-[#e0f2ef] text-[#11776f] transition-colors hover:bg-[#d4ebe7] disabled:cursor-not-allowed disabled:opacity-60"
+          className="flex size-7 items-center justify-center rounded-[3px] border border-[#bcd8d4] bg-[#e0f2ef] text-[#11776f] transition-colors hover:bg-[#d4ebe7] disabled:cursor-not-allowed disabled:opacity-60"
           disabled={isSubmitting || !draftInput.trim()}
           type="submit"
         >

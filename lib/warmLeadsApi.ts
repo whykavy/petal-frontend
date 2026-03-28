@@ -1,20 +1,15 @@
+import {
+  LeadSessionResultResponseSchema,
+  StartLeadSessionResponseSchema,
+  type LeadSessionResultResponse,
+  type RankedLead,
+  type StartLeadSessionResponse,
+} from "./leadSchemas";
+
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_BACKEND_BASE_URL ?? "http://127.0.0.1:8000";
 
-export type RankedLead = {
-  company_name: string;
-  website: string | null;
-  industry: string | null;
-  company_size: string | null;
-  location: string | null;
-  contact_person: string | null;
-  contact_title: string | null;
-  email: string | null;
-  linkedin_url: string | null;
-  score: number;
-  match_reasons: string[];
-  rank: number;
-};
+export type { LeadSessionResultResponse, RankedLead, StartLeadSessionResponse };
 
 export type StartLeadSessionRequest = {
   early_customer: string;
@@ -22,45 +17,45 @@ export type StartLeadSessionRequest = {
   max_leads?: number;
 };
 
-export type StartLeadSessionResponse = {
-  session_id: string;
-  follow_up_questions: string[];
-};
-
 export type SubmitLeadSessionAnswersRequest = {
-  answers: string[];
-};
-
-export type LeadSessionResultResponse = {
-  session_id: string;
-  search_intent: string;
-  structured_icp: Record<string, unknown>;
-  search_urls: string[];
-  leads: RankedLead[];
-  spreadsheet_url: string;
+  answers: Array<{
+    question_id: string;
+    answer: string;
+  }>;
 };
 
 type ApiErrorShape = { detail?: string };
 
-async function parseOrThrow<T>(res: Response): Promise<T> {
+async function parseJsonOrThrow<T>(
+  res: Response,
+  parser: (value: unknown) => T
+): Promise<T> {
+  const body = await res.json().catch(() => ({}));
+
   if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const body = (await res.json()) as ApiErrorShape;
-      if (body?.detail) {
-        message = body.detail;
-      }
-    } catch {
-      // Keep generic message when backend error body is not JSON.
-    }
+    const message =
+      (body as ApiErrorShape)?.detail?.trim() || `Request failed (${res.status})`;
     throw new Error(message);
   }
-  return (await res.json()) as T;
+
+  try {
+    return parser(body);
+  } catch (error) {
+    throw new Error(
+      error instanceof Error ? `Invalid response payload: ${error.message}` : "Invalid response payload."
+    );
+  }
 }
 
 export async function healthCheck(): Promise<{ status: string }> {
   const res = await fetch(`${API_BASE_URL}/`);
-  return parseOrThrow<{ status: string }>(res);
+  return parseJsonOrThrow(res, (value) => {
+    const parsed = value as { status?: unknown };
+    if (typeof parsed?.status !== "string" || parsed.status.length === 0) {
+      throw new Error("Health check payload missing `status`.");
+    }
+    return { status: parsed.status };
+  });
 }
 
 export async function startLeadSession(
@@ -73,7 +68,8 @@ export async function startLeadSession(
     body: JSON.stringify(payload),
     signal,
   });
-  return parseOrThrow<StartLeadSessionResponse>(res);
+
+  return parseJsonOrThrow(res, (value) => StartLeadSessionResponseSchema.parse(value));
 }
 
 export async function submitLeadSessionAnswers(
@@ -87,7 +83,8 @@ export async function submitLeadSessionAnswers(
     body: JSON.stringify(payload),
     signal,
   });
-  return parseOrThrow<LeadSessionResultResponse>(res);
+
+  return parseJsonOrThrow(res, (value) => LeadSessionResultResponseSchema.parse(value));
 }
 
 export function getSpreadsheetDownloadUrl(

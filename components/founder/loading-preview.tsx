@@ -6,9 +6,20 @@ export function FounderLoadingPreview({
   statusMessage?: string;
 }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center px-10">
-      <div className="mb-6 bg-white px-4 py-2 text-[10px] uppercase tracking-[0.2em] text-[#84a3a0]">
+    <div className="fade-in flex h-full flex-col items-center justify-center px-10">
+      <div className="mb-6 inline-flex items-center gap-2 bg-white px-4 py-2 text-[10px] uppercase tracking-[0.2em] text-[#84a3a0]">
         {statusMessage?.trim() ? statusMessage : "Awaiting next steps"}
+        <span className="inline-flex gap-1">
+          <span className="thinking-dot inline-block size-1.5 rounded-full bg-[#85a8a5]" />
+          <span
+            className="thinking-dot inline-block size-1.5 rounded-full bg-[#85a8a5]"
+            style={{ animationDelay: "180ms" }}
+          />
+          <span
+            className="thinking-dot inline-block size-1.5 rounded-full bg-[#85a8a5]"
+            style={{ animationDelay: "360ms" }}
+          />
+        </span>
       </div>
       <div className="w-full max-w-[520px] bg-white p-5">
         <div className="mb-4 flex items-center justify-between text-[11px] text-[#a3afba]">
@@ -21,10 +32,10 @@ export function FounderLoadingPreview({
               className="grid grid-cols-[48px_1fr_1fr_96px] gap-2"
               key={`loading-row-${index + 1}`}
             >
-              <div className="h-7 bg-[#f3f6fa]" />
-              <div className="h-7 bg-[#f3f6fa]" />
-              <div className="h-7 bg-[#f3f6fa]" />
-              <div className="h-7 bg-[#e4f4f1]" />
+              <div className="shimmer h-7 bg-[#f3f6fa]" />
+              <div className="shimmer h-7 bg-[#f3f6fa]" />
+              <div className="shimmer h-7 bg-[#f3f6fa]" />
+              <div className="shimmer h-7 bg-[#e4f4f1]" />
             </div>
           ))}
         </div>

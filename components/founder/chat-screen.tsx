@@ -9,8 +9,8 @@ import type { FounderMessage } from "./types";
 function MessageBubble({ message }: { message: FounderMessage }) {
   if (message.role === "user") {
     return (
-      <div className="ml-auto max-w-[78%]">
-        <div className="bg-[#dfeeed] px-4 py-3 text-[13px] leading-6 text-[#163c3b]">
+      <div className="message-fade-in ml-auto max-w-[78%]">
+        <div className="bg-[#dfeeed] px-4 py-3 text-[13px] leading-6 text-[#163c3b] transition-colors duration-200 hover:bg-[#d6e9e7]">
           {message.text}
         </div>
       </div>
@@ -19,7 +19,7 @@ function MessageBubble({ message }: { message: FounderMessage }) {
 
   if (message.kind === "json") {
     return (
-      <div className="max-w-[86%] px-1 py-1 text-[13px] leading-6 text-[#50606f]">
+      <div className="message-fade-in max-w-[86%] bg-[#f8fbfd] px-3 py-2 text-[13px] leading-6 text-[#50606f]">
         <div className="mb-2 text-[10px] font-medium uppercase tracking-[0.2em] text-[#6f948f]">
           {message.title}
         </div>
@@ -31,7 +31,7 @@ function MessageBubble({ message }: { message: FounderMessage }) {
   }
 
   return (
-    <div className="max-w-[86%] px-1 py-1 text-[13px] leading-7 text-[#50606f]">
+    <div className="message-fade-in max-w-[86%] bg-[#f8fbfd] px-3 py-2 text-[13px] leading-7 text-[#50606f]">
       {message.text}
     </div>
   );
@@ -51,6 +51,7 @@ export function FounderChatScreen({
   composerPlaceholder,
   centeredLayout = false,
   composerMaxWidthClass,
+  loadingMessage,
 }: {
   messages: FounderMessage[];
   error: string | null;
@@ -65,6 +66,7 @@ export function FounderChatScreen({
   composerPlaceholder?: string;
   centeredLayout?: boolean;
   composerMaxWidthClass?: string;
+  loadingMessage?: string | null;
 }) {
   const contentWrapClass = centeredLayout
     ? "mx-auto w-full max-w-[700px]"
@@ -89,6 +91,25 @@ export function FounderChatScreen({
             {messages.map((message) => (
               <MessageBubble key={message.id} message={message} />
             ))}
+            {loadingMessage ? (
+              <div className="message-fade-in max-w-[86%] bg-[#f8fbfd] px-3 py-2 text-[13px] leading-6 text-[#50606f]">
+                <span>{loadingMessage}</span>
+                <span className="ml-2 inline-flex gap-1 align-middle">
+                  <span
+                    className="thinking-dot inline-block size-1.5 rounded-full bg-[#9aabb8]"
+                    style={{ animationDelay: "0ms" }}
+                  />
+                  <span
+                    className="thinking-dot inline-block size-1.5 rounded-full bg-[#9aabb8]"
+                    style={{ animationDelay: "180ms" }}
+                  />
+                  <span
+                    className="thinking-dot inline-block size-1.5 rounded-full bg-[#9aabb8]"
+                    style={{ animationDelay: "360ms" }}
+                  />
+                </span>
+              </div>
+            ) : null}
             {error ? (
               <div className="bg-[#fff2f1] px-4 py-3 text-[12px] text-[#912d2d]">
                 {error}
@@ -108,16 +129,18 @@ export function FounderChatScreen({
             />
           ) : null}
 
-          <FounderComposer
-            draftInput={draftInput}
-            isSubmitting={isSubmitting}
-            maxWidthClass={composerMaxWidthClass ?? "max-w-[460px]"}
-            minHeightClass="min-h-10"
-            onCancel={onCancel}
-            onChange={onDraftChange}
-            onSubmit={onSubmit}
-            placeholder={composerPlaceholder ?? "Describe your ICP and run lead discovery..."}
-          />
+          <div className={centeredLayout ? "w-full" : "flex w-full justify-center"}>
+            <FounderComposer
+              draftInput={draftInput}
+              isSubmitting={isSubmitting}
+              maxWidthClass={composerMaxWidthClass ?? "max-w-[460px]"}
+              minHeightClass="min-h-10"
+              onCancel={onCancel}
+              onChange={onDraftChange}
+              onSubmit={onSubmit}
+              placeholder={composerPlaceholder ?? "Describe your ICP and run lead discovery..."}
+            />
+          </div>
         </div>
       </div>
     </div>

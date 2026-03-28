@@ -6,9 +6,11 @@ import {
   getSpreadsheetDownloadUrl,
   type LeadSessionResultResponse,
   type RankedLead,
+  type StartLeadSessionResponse,
   startLeadSession,
   submitLeadSessionAnswers,
 } from "@/lib/warmLeadsApi";
+import type { WorkflowQuestion } from "@/lib/founder-workflow";
 import { FounderChatScreen } from "./chat-screen";
 import { FounderComposer } from "./composer";
 import { FounderLoadingPreview } from "./loading-preview";
@@ -58,10 +60,21 @@ export function FounderWorkbench() {
   const [businessDescription, setBusinessDescription] = useState("");
   const [draftInput, setDraftInput] = useState("");
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [followUpQuestions, setFollowUpQuestions] = useState<string[]>([]);
-  const [followUpAnswers, setFollowUpAnswers] = useState<string[]>([]);
+  const [followUpQuestions, setFollowUpQuestions] = useState<
+    StartLeadSessionResponse["follow_up_questions"]
+  >([]);
+  const [followUpAnswers, setFollowUpAnswers] = useState<
+    Array<{ question_id: string; answer: string }>
+  >([]);
+  const [pendingQuestion, setPendingQuestion] = useState<WorkflowQuestion | null>(
+    null
+  );
+  const [customAnswerQuestionId, setCustomAnswerQuestionId] = useState<string | null>(
+    null
+  );
   const [leads, setLeads] = useState<RankedLead[]>([]);
   const [pipelineStatusMessage, setPipelineStatusMessage] = useState<string>("");
+  const [loadingMessage, setLoadingMessage] = useState<string | null>(null);
   const [spreadsheetDownloadUrl, setSpreadsheetDownloadUrl] = useState<string | null>(
     null
   );
@@ -72,8 +85,6 @@ export function FounderWorkbench() {
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
   const sheetData = useMemo(() => leadsToSheetData(leads), [leads]);
-  const nextFollowUpIndex = followUpAnswers.length;
-  const hasPendingFollowUp = nextFollowUpIndex < followUpQuestions.length;
 
   const gridHeaders = useMemo(() => {
     if (sheetData.headers.length > 0) {
@@ -161,17 +172,36 @@ export function FounderWorkbench() {
     ]);
   }
 
-  function appendAssistantJson(title: string, value: unknown) {
-    setMessages((current) => [
-      ...current,
-      {
-        id: createId("assistant"),
-        role: "assistant",
-        kind: "json",
-        title,
-        value,
-      },
-    ]);
+  function toWorkflowQuestion(
+    question: StartLeadSessionResponse["follow_up_questions"][number]
+  ): WorkflowQuestion {
+    return {
+      id: question.question_id,
+      prompt: question.question,
+      helperText: "This changes the sourcing strategy and rank order.",
+      options: question.options.map((option, index) => ({
+        id: `${question.question_id}-${index + 1}`,
+        label: option,
+        value: option,
+      })),
+      allowCustomResponse: question.options.some((option) =>
+        option.trim().toLowerCase().startsWith("other")
+      ),
+    };
+  }
+
+  function showFollowUpQuestion(
+    index: number,
+    sourceQuestions?: StartLeadSessionResponse["follow_up_questions"]
+  ) {
+    const questions = sourceQuestions ?? followUpQuestions;
+    const nextQuestion = questions[index];
+    if (!nextQuestion) {
+      setPendingQuestion(null);
+      return;
+    }
+    appendAssistantText(nextQuestion.question);
+    setPendingQuestion(toWorkflowQuestion(nextQuestion));
   }
 
   async function runStartSession(ideal: string, business: string) {
@@ -191,7 +221,7 @@ export function FounderWorkbench() {
 
   async function runSubmitAnswers(
     activeSessionId: string,
-    answers: string[]
+    answers: Array<{ question_id: string; answer: string }>
   ): Promise<LeadSessionResultResponse> {
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -208,19 +238,31 @@ export function FounderWorkbench() {
   async function beginSession(ideal: string, business: string) {
     setIsSubmitting(true);
     setError(null);
+    setLoadingMessage("Generating follow-up questions");
 
     try {
       const started = await runStartSession(ideal, business);
-      setSessionId(started.session_id);
-      setFollowUpQuestions(started.follow_up_questions ?? []);
-      setFollowUpAnswers([]);
+      const normalizedFollowUps = (started.follow_up_questions ?? []).slice(0, 4);
 
-      if ((started.follow_up_questions ?? []).length === 0) {
-        await beginResearch(started.session_id, []);
-        return;
+      const hasInvalidOptions = normalizedFollowUps.some(
+        (item) =>
+          !Array.isArray(item.options) ||
+          item.options.length !== 5 ||
+          !item.options[4]?.trim().toLowerCase().startsWith("other")
+      );
+
+      if (normalizedFollowUps.length !== 4 || hasInvalidOptions) {
+        throw new Error(
+          "Backend follow_up_questions contract mismatch. Expected 4 questions with 5 options each and Other as the last option."
+        );
       }
 
-      appendAssistantText(started.follow_up_questions[0] ?? "");
+      setSessionId(started.session_id);
+      setFollowUpQuestions(normalizedFollowUps);
+      setFollowUpAnswers([]);
+      setCustomAnswerQuestionId(null);
+
+      showFollowUpQuestion(0, normalizedFollowUps);
     } catch (submissionError) {
       setError(
         submissionError instanceof Error
@@ -229,13 +271,18 @@ export function FounderWorkbench() {
       );
     } finally {
       setIsSubmitting(false);
+      setLoadingMessage(null);
       abortControllerRef.current = null;
     }
   }
 
-  async function beginResearch(activeSessionId: string, answers: string[]) {
+  async function beginResearch(
+    activeSessionId: string,
+    answers: Array<{ question_id: string; answer: string }>
+  ) {
     setIsSubmitting(true);
     setError(null);
+    setLoadingMessage("Ranking warm leads");
     setStage("researching");
     setLeads([]);
     setPipelineStatusMessage("Building your lead sheet");
@@ -247,11 +294,8 @@ export function FounderWorkbench() {
         getSpreadsheetDownloadUrl(result.spreadsheet_url || result.session_id)
       );
 
-      appendAssistantJson("Structured ICP", result.structured_icp ?? {});
-      appendAssistantJson("Search URLs", result.search_urls ?? []);
-      appendAssistantText(`Search intent: ${result.search_intent}`);
       appendAssistantText(
-        `Lead sheet ready. Found ${(result.leads ?? []).length} ranked leads.`
+        `Done. Found ${(result.leads ?? []).length} warm leads with ranked signals.`
       );
       setStage("results");
     } catch (submissionError) {
@@ -270,6 +314,7 @@ export function FounderWorkbench() {
       setStage("qualifying");
     } finally {
       setIsSubmitting(false);
+      setLoadingMessage(null);
       abortControllerRef.current = null;
     }
   }
@@ -278,6 +323,43 @@ export function FounderWorkbench() {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
+  }
+
+  function handleQuestionSelect(_optionId: string, value: string) {
+    if (!pendingQuestion) {
+      return;
+    }
+
+    const activeQuestionId = pendingQuestion.id;
+    setError(null);
+
+    if (value.trim().toLowerCase().startsWith("other")) {
+      appendUserText(value);
+      appendAssistantText("Please specify your answer.");
+      setCustomAnswerQuestionId(activeQuestionId);
+      setPendingQuestion(null);
+      return;
+    }
+
+    appendUserText(value);
+    setPendingQuestion(null);
+    setCustomAnswerQuestionId(null);
+
+    const nextAnswers = [...followUpAnswers, { question_id: activeQuestionId, answer: value }];
+    setFollowUpAnswers(nextAnswers);
+
+    const nextIndex = nextAnswers.length;
+    if (nextIndex < followUpQuestions.length) {
+      showFollowUpQuestion(nextIndex);
+      return;
+    }
+
+    if (!sessionId) {
+      setError("Missing session id from backend.");
+      return;
+    }
+
+    void beginResearch(sessionId, nextAnswers);
   }
 
   function handleChatSubmit(event: FormEvent<HTMLFormElement>) {
@@ -298,14 +380,18 @@ export function FounderWorkbench() {
       return;
     }
 
-    if (stage === "qualifying" && hasPendingFollowUp) {
+    if (stage === "qualifying" && customAnswerQuestionId) {
       appendUserText(submitted);
-      const nextAnswers = [...followUpAnswers, submitted];
+      const nextAnswers = [
+        ...followUpAnswers,
+        { question_id: customAnswerQuestionId, answer: submitted },
+      ];
       setFollowUpAnswers(nextAnswers);
+      setCustomAnswerQuestionId(null);
 
-      const nextQuestion = followUpQuestions[nextAnswers.length];
-      if (nextQuestion) {
-        appendAssistantText(nextQuestion);
+      const nextIndex = nextAnswers.length;
+      if (nextIndex < followUpQuestions.length) {
+        showFollowUpQuestion(nextIndex);
         return;
       }
 
@@ -315,6 +401,11 @@ export function FounderWorkbench() {
       }
 
       void beginResearch(sessionId, nextAnswers);
+      return;
+    }
+
+    if (stage === "qualifying" && pendingQuestion) {
+      setError("Pick one option or choose Other and type your response.");
       return;
     }
 
@@ -374,10 +465,9 @@ export function FounderWorkbench() {
             <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(52,178,168,0.08),transparent_54%)]" />
             <div className="absolute inset-x-[26%] top-[18%] h-[280px] bg-[rgba(52,178,168,0.05)] blur-3xl" />
             <div className="relative z-10 w-full max-w-[920px]">
-              <div className="text-center">
-                <div className="mb-5 inline-flex items-center gap-2 border border-[#d6e3e7] bg-white px-4 py-2 text-[12px] text-[#5e9892]">
+              <div className="text-center fade-in">
+                <div className="mb-5 inline-flex items-center text-[#5e9892]">
                   <Sparkles className="size-3.5" />
-                  Founder workspace
                 </div>
                 <h1 className="text-[42px] font-semibold tracking-[-0.06em] text-[#1b2430]">
                   What does your product do?
@@ -430,12 +520,21 @@ export function FounderWorkbench() {
           draftInput={draftInput}
           error={error}
           isSubmitting={isSubmitting}
+          loadingMessage={loadingMessage}
           messages={messages}
           messagesContainerRef={messagesContainerRef}
           onCancel={cancelInFlightRequest}
           onDraftChange={setDraftInput}
+          onQuestionSelect={handleQuestionSelect}
           onSubmit={handleChatSubmit}
-          composerPlaceholder="Type your answer..."
+          pendingQuestion={pendingQuestion}
+          composerPlaceholder={
+            customAnswerQuestionId
+              ? "Type your custom answer..."
+              : pendingQuestion
+                ? "Select an option..."
+                : "Type your answer..."
+          }
         />
 
         {shouldShowSplitPanel
@@ -445,10 +544,7 @@ export function FounderWorkbench() {
             )
             : (
               <FounderSpreadsheetPanel
-                columnCount={gridHeaders.length}
-                gridColumns={gridColumns}
-                gridRows={gridRows}
-                rowCount={sheetData.rows.length}
+                leads={leads}
                 sheetName={sheetName}
               />
             )

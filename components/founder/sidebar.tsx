@@ -2,7 +2,7 @@
 
 import {
   Database,
-  FishSimple,
+  FlowerLotus,
   GearSix,
   House,
   SquaresFour,
@@ -14,7 +14,7 @@ export function FounderSidebar() {
     <aside className="hidden h-full w-[62px] shrink-0 border-r border-[#c8dddc] bg-[#e7f4f3] md:flex md:flex-col md:items-center md:justify-between md:py-5">
       <div className="flex flex-col items-center gap-5">
         <div className="flex size-10 items-center justify-center text-[#1ba39c]">
-          <FishSimple className="size-5" weight="duotone" />
+          <FlowerLotus className="size-5" weight="duotone" />
         </div>
         <div className="flex flex-col gap-2">
           <button
